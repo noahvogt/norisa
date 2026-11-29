@@ -42,7 +42,7 @@ readonly BASE_PKGS="archlinux-keyring opendoas autoconf automake binutils bison 
 ARCH=$(uname -m)
 IS_APPLE_M1="no"
 if [ "$ARCH" = "x86_64" ]; then
-    ARCH_PKGS="intel-ucode amd-ucode fwupd tlp ungoogled-chromium-bin obs-studio brave-bin ghostty ttf-material-symbols-variable-git nomacs wlogout unifetch shellcheck yt-dlp logseq-desktop ipscan nodejs-intelephense"
+    ARCH_PKGS="intel-ucode amd-ucode fwupd tlp tlp-pd ungoogled-chromium-bin obs-studio brave-bin ghostty ttf-material-symbols-variable-git nomacs wlogout unifetch shellcheck yt-dlp logseq-desktop ipscan nodejs-intelephense"
     GAMING_PKGS="steam ttf-liberation lib32-mesa vulkan-radeon lib32-vulkan-radeon vulkan-intel lib32-vulkan-intel gamemode lib32-gamemode mangohud lib32-mangohud"
     ARCH_AUR_PKGS="simple-mtpfs code2prompt-bin veridian-bin"
 
