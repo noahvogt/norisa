@@ -38,6 +38,27 @@ fi
 # Install opendoas and (base-devel, devtools minus sudo), cargo
 readonly BASE_PKGS="archlinux-keyring opendoas autoconf automake binutils bison debugedit fakeroot file findutils flex gawk gcc gettext grep groff gzip libtool m4 make pacman patch pkgconf sed texinfo which breezy coreutils curl diffutils expac git glow gum jq mercurial openssh parallel reuse rsync subversion util-linux cargo"
 
+# prints the yes/no choice for a machine option stored in /etc/norisa as
+# <key>=yes|no, asking once and storing the answer if it is unset. --report
+# changes nothing, so it does not ask and prints an empty (treat as no) choice
+norisa_option() {
+    local key="$1" question="$2" value="" answer
+    if [ -f /etc/norisa ]; then
+        value=$(grep "^$key=" /etc/norisa | cut -d'=' -f2)
+    fi
+    if [ -z "$value" ] && [ "$REPORT_ONLY" = "no" ]; then
+        echo -e "\e[0;30;42m $question [y/n] \e[0m" >&2
+        read -rp " >>> " answer
+        if [[ "$answer" =~ ^[yY]$ ]]; then
+            value="yes"
+        else
+            value="no"
+        fi
+        echo "$key=$value" >>/etc/norisa
+    fi
+    echo "$value"
+}
+
 # Architecture-specific packages
 ARCH=$(uname -m)
 IS_APPLE_M1="no"
@@ -46,23 +67,7 @@ if [ "$ARCH" = "x86_64" ]; then
     GAMING_PKGS="steam ttf-liberation lib32-mesa vulkan-radeon lib32-vulkan-radeon vulkan-intel lib32-vulkan-intel gamemode lib32-gamemode mangohud lib32-mangohud"
     ARCH_AUR_PKGS="simple-mtpfs code2prompt-bin veridian-bin"
 
-    GAMING_WANTED=""
-    if [ -f /etc/norisa ]; then
-        GAMING_WANTED=$(grep "^gaming=" /etc/norisa | cut -d'=' -f2)
-    fi
-
-    # --report changes nothing, so it does not ask and treats an unset choice as no
-    if [ -z "$GAMING_WANTED" ] && [ "$REPORT_ONLY" = "no" ]; then
-        echo -e "\e[0;30;42m Do you want to install gaming packages (Steam, multilib, etc.)? [y/n] \e[0m"
-        read -rp " >>> " want_gaming
-        if [[ "$want_gaming" =~ ^[yY]$ ]]; then
-            GAMING_WANTED="yes"
-        else
-            GAMING_WANTED="no"
-        fi
-        echo "gaming=$GAMING_WANTED" >>/etc/norisa
-    fi
-
+    GAMING_WANTED=$(norisa_option gaming "Do you want to install gaming packages (Steam, multilib, etc.)?")
     if [ "$GAMING_WANTED" = "yes" ]; then
         ARCH_PKGS="$ARCH_PKGS $GAMING_PKGS"
     fi
@@ -78,6 +83,9 @@ else
         ARCH_AUR_PKGS="$ARCH_AUR_PKGS libva-v4l2_request-asahi"
     fi
 fi
+
+# only for a machine that stays on, e.g. a desktop at home reachable over vpn
+CLAUDE_REMOTE_CONTROL_SERVER_WANTED=$(norisa_option claude_remote_control_server "Do you want a Claude Code Remote Control server running in ~/dox/src (for a machine that stays on)?")
 
 readonly MAIN_PKGS="neovim ranger xournalpp ffmpeg man-db brightnessctl unzip python mupdf-gl mediainfo highlight pipewire pipewire-pulse pipewire-alsa pipewire-audio wireplumber pulsemixer pamixer ttf-linux-libertine calcurse noto-fonts-emoji imagemagick gimp wavemon dash htop wireless_tools alsa-utils acpi zip libreoffice-fresh nm-connection-editor dunst libnotify dosfstools mpv cpupower zsh zsh-syntax-highlighting newsboat pcmanfm openbsd-netcat powertop mupdf-tools stow zsh-autosuggestions atuin npm fzf mpd mpc ncmpcpp pavucontrol strawberry smartmontools firefox python-pynvim python-pylint tesseract-data-deu tesseract-data-eng keepassxc img2pdf dust ctags python-wand python-termcolor python-black jdk-openjdk ripgrep lf ttf-jetbrains-mono-nerd foliate coreutils curl fish foot fuzzel gjs gnome-bluetooth-3.0 gnome-control-center gnome-keyring gobject-introspection grim gtk3 gtk-layer-shell libdbusmenu-gtk3 meson nlohmann-json plasma-browser-integration playerctl polkit-gnome python-pywal sassc slurp swayidle typescript webp-pixbuf-loader yad hyprland python-poetry python-build python-pillow ttf-space-mono-nerd kitty shfmt ruff luarocks rust-analyzer hyprland-guiutils waybar socat hyprlock clang swaync bat wl-clipboard syncthing python-debugpy awww kitty tokei hypridle texlive-basic texlive-bibtexextra texlive-binextra texlive-context texlive-fontsextra texlive-fontsrecommended texlive-fontutils texlive-formatsextra texlive-games texlive-humanities texlive-latex texlive-latexextra texlive-latexrecommended texlive-luatex texlive-mathscience texlive-metapost texlive-music texlive-pictures texlive-plaingeneric texlive-pstricks texlive-publishers texlive-xetex libva-utils blueman woff2-font-awesome bind qt5-wayland qt6-wayland pre-commit prek python-pandas python-pylatexenc pyright bash-language-server python-beautifulsoup4 tree-sitter-cli jupyterlab python-httplib2 jdk11-openjdk zathura-pdf-mupdf imv rclone openconnect python-evdev tree python-seaborn plocate fastfetch sqlx-cli biber texlive-langgerman wget docker docker-compose docker-buildx gnome-connections python-aiohttp ansible mariadb-clients psalm llvm uvicorn python-fastapi python-kivy pandoc-cli nmap kdenlive wol just pacman-contrib lm_sensors wlsunset jupyterlab-widgets azure-cli kubectl helm gns3-gui gns3-server glab python-httpx2 networkmanager-openconnect github-cli zram-generator earlyoom systembus-notify stress-ng android-tools wayvnc freerdp hyprpolkitagent noctalia ddcutil upower $ARCH_PKGS"
 
@@ -292,6 +300,10 @@ ensure_needed_dirs_created() {
         "/home/$username/.local/bin"
         "/home/$username/.local/share"
         "/home/$username/.config"
+        # created before the dotfiles are stowed, so stow links the units in
+        # it one by one instead of linking the whole dir into the repo
+        "/home/$username/.config/systemd"
+        "/home/$username/.config/systemd/user"
         "/home/$username/.cache"
         "/home/$username/dox/src"
     )
@@ -960,6 +972,30 @@ EOF
     fi
 }
 
+# the unit comes from the dotfiles. it is enabled with a plain symlink like
+# systemctl --user enable makes, as the user manager may not run while norisa does
+ensure_claude_remote_control_server_enabled() {
+    log_info "Ensuring the Claude Code Remote Control server is enabled if wanted"
+    if [ "$CLAUDE_REMOTE_CONTROL_SERVER_WANTED" != "yes" ]; then
+        log_ok "Claude Code Remote Control server is not wanted on this machine"
+        return
+    fi
+    local unit_dir="/home/$username/.config/systemd/user"
+    local wants_dir="$unit_dir/default.target.wants"
+    if [ ! -e "$unit_dir/claude-rc.service" ]; then
+        log_error "claude-rc.service is missing, run apply-dotfiles and then norisa again"
+        return
+    fi
+    if [ ! -L "$wants_dir/claude-rc.service" ]; then
+        mkdir -p "$wants_dir"
+        ln -s "$unit_dir/claude-rc.service" "$wants_dir/claude-rc.service"
+        chown -h "$username:users" "$wants_dir" "$wants_dir/claude-rc.service"
+        log_changed "Enabled claude-rc.service, it starts at the next login (run claude once in ~/dox/src first to trust it)"
+    else
+        log_ok "claude-rc.service is already enabled"
+    fi
+}
+
 # Drift detection for --report: explicitly installed packages that are neither in
 # a package list nor provided by a listed one (e.g. installed by hand with pacman -S)
 report_unlisted_pkgs() {
@@ -1038,6 +1074,7 @@ ensure_charge_limit_set_on_apple_silicon
 ensure_apple_keyboard_option_command_swapped
 ensure_dns_priority_in_nsswitch
 ensure_hyprland_systemd_target_created
+ensure_claude_remote_control_server_enabled
 if [ "$IS_APPLE_M1" = "yes" ]; then
     ensure_libva_driver_set_to_asahi
     ensure_mpv_uses_opengl
