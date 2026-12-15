@@ -5,7 +5,7 @@ norisa: the IaC setup for my Arch Linux dev machines (x86_64 and Asahi/Apple Sil
 * `arch.sh` + `chroot.sh`: interactive, destructive base install from the Arch ISO
   (partitions and wipes the chosen drive).
 * `norisa.sh`: post-install provisioning, run as root. Installs packages (pacman,
-  chaotic-aur, paru/AUR), sets up the user, doas, services, zram, earlyoom, etc., and
+  chaotic-aur, paru/AUR), sets up the user, sudo-rs, services, zram, earlyoom, etc., and
   finally fetches and applies the dotfiles.
 
 ## Sibling repo: dotfiles
@@ -20,7 +20,7 @@ So the two repos depend on each other:
 * A package added or removed here often has config, keybinds or scripts in dotfiles
   (`dot-config/`, `local-bin/`) that use it. Check there, and say so or make the
   matching change.
-* System-level config (`/etc`, system services, pacman, doas, groups) belongs here;
+* System-level config (`/etc`, system services, pacman, sudo, groups) belongs here;
   per-user config under `~` belongs in dotfiles.
 
 ## Conventions

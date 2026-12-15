@@ -35,8 +35,8 @@ if [ "$REPORT_ONLY" = "no" ] && [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-# Install opendoas and (base-devel, devtools minus sudo), cargo
-readonly BASE_PKGS="archlinux-keyring opendoas autoconf automake binutils bison debugedit fakeroot file findutils flex gawk gcc gettext grep groff gzip libtool m4 make pacman patch pkgconf sed texinfo which breezy coreutils curl diffutils expac git glow gum jq mercurial openssh parallel reuse rsync subversion util-linux cargo"
+# Install sudo-rs and (base-devel, devtools minus sudo), cargo
+readonly BASE_PKGS="archlinux-keyring sudo-rs autoconf automake binutils bison debugedit fakeroot file findutils flex gawk gcc gettext grep groff gzip libtool m4 make pacman patch pkgconf sed texinfo which breezy coreutils curl diffutils expac git glow gum jq mercurial openssh parallel reuse rsync subversion util-linux cargo"
 
 # prints the yes/no choice for a machine option stored in /etc/norisa as
 # <key>=yes|no, asking once and storing the answer if it is unset. --report
@@ -89,7 +89,7 @@ CLAUDE_REMOTE_CONTROL_SERVER_WANTED=$(norisa_option claude_remote_control_server
 
 readonly MAIN_PKGS="neovim ranger xournalpp ffmpeg man-db brightnessctl unzip python mupdf-gl mediainfo highlight pipewire pipewire-pulse pipewire-alsa pipewire-audio wireplumber pulsemixer pamixer ttf-linux-libertine calcurse noto-fonts-emoji imagemagick gimp wavemon dash htop wireless_tools alsa-utils acpi zip libreoffice-fresh nm-connection-editor dunst libnotify dosfstools mpv cpupower zsh zsh-syntax-highlighting newsboat pcmanfm openbsd-netcat powertop mupdf-tools stow zsh-autosuggestions atuin npm fzf mpd mpc ncmpcpp pavucontrol strawberry smartmontools firefox python-pynvim python-pylint tesseract-data-deu tesseract-data-eng keepassxc img2pdf dust ctags python-wand python-termcolor python-black jdk-openjdk ripgrep lf ttf-jetbrains-mono-nerd foliate coreutils curl fish foot fuzzel gjs gnome-bluetooth-3.0 gnome-control-center gnome-keyring gobject-introspection grim gtk3 gtk-layer-shell libdbusmenu-gtk3 meson nlohmann-json plasma-browser-integration playerctl polkit-gnome python-pywal sassc slurp swayidle typescript webp-pixbuf-loader yad hyprland xdg-desktop-portal-hyprland python-poetry python-build python-pillow ttf-space-mono-nerd kitty shfmt ruff luarocks rust-analyzer hyprland-guiutils waybar socat hyprlock clang swaync bat wl-clipboard syncthing python-debugpy awww kitty tokei hypridle texlive-basic texlive-bibtexextra texlive-binextra texlive-context texlive-fontsextra texlive-fontsrecommended texlive-fontutils texlive-formatsextra texlive-games texlive-humanities texlive-latex texlive-latexextra texlive-latexrecommended texlive-luatex texlive-mathscience texlive-metapost texlive-music texlive-pictures texlive-plaingeneric texlive-pstricks texlive-publishers texlive-xetex libva-utils blueman woff2-font-awesome bind qt5-wayland qt6-wayland pre-commit prek python-pandas python-pylatexenc pyright bash-language-server python-beautifulsoup4 tree-sitter-cli jupyterlab python-httplib2 jdk11-openjdk zathura-pdf-mupdf imv rclone openconnect python-evdev tree python-seaborn plocate fastfetch sqlx-cli biber texlive-langgerman wget docker docker-compose docker-buildx gnome-connections python-aiohttp ansible mariadb-clients psalm llvm uvicorn python-fastapi python-kivy pandoc-cli nmap kdenlive wol just pacman-contrib lm_sensors wlsunset jupyterlab-widgets azure-cli kubectl helm gns3-gui gns3-server glab python-httpx2 networkmanager-openconnect github-cli zram-generator earlyoom systembus-notify stress-ng android-tools wayvnc freerdp hyprpolkitagent noctalia ddcutil upower tmux $ARCH_PKGS"
 
-readonly AUR_PKGS="fluffychat-color-emoji openconnect-ms-auth redshift dashbinsh cspell-lsp doasedit-alternative nodejs-cspell nvim-lazy lexend-fonts-git xwaylandvideobridge jdtls gradle-autowrap localsend-bin python-sklearn-onnx kotlin-lsp-bin vscode-langservers-extracted ktlint-compose-rules ktlint pup beekeeper-studio-bin python-pyotp python-jupytext python-selenium wireshark-qt python-jupytext python-openstackclient hypr-rdp $ARCH_AUR_PKGS"
+readonly AUR_PKGS="fluffychat-color-emoji openconnect-ms-auth redshift dashbinsh cspell-lsp nodejs-cspell nvim-lazy lexend-fonts-git xwaylandvideobridge jdtls gradle-autowrap localsend-bin python-sklearn-onnx kotlin-lsp-bin vscode-langservers-extracted ktlint-compose-rules ktlint pup beekeeper-studio-bin python-pyotp python-jupytext python-selenium wireshark-qt python-jupytext python-openstackclient hypr-rdp $ARCH_AUR_PKGS"
 
 # installed by arch.sh, chroot.sh and the chaotic-aur/paru steps instead of the lists
 # above, only used by report_unlisted_pkgs
@@ -141,8 +141,8 @@ ensure_pkgs_installed() {
     MISSING_PKGS="$(pacman -T $1)"
     log_info "Ensuring $2 packages are installed"
     if [ -n "$MISSING_PKGS" ]; then
-        if [[ "$3" == *doas* ]]; then
-            setup_temporary_doas
+        if [[ "$3" == *sudo* ]]; then
+            setup_temporary_sudo
         fi
         $3 -Syu --noconfirm --needed $MISSING_PKGS || pkg_install_error_exit
         log_changed "$2 packages are now installed"
@@ -151,45 +151,72 @@ ensure_pkgs_installed() {
     fi
 }
 
-_write_doas_config() {
-    local content="$1"
-    local config_path="/etc/doas.conf"
+# writes $3 to $1 with mode $2 (owned by root), returns 1 if it already was
+# in that state. a sudoers file is checked with visudo-rs before it is put in
+# place, so a broken one never locks out sudo
+_write_root_file() {
+    local path="$1" mode="$2" content="$3" tmp
 
-    if [[ -f "$config_path" ]] &&
-        [[ "$(cat "$config_path")" == "$content" ]] &&
-        [[ "$(stat -c "%a %U:%G" "$config_path")" == "400 root:root" ]]; then
+    if [[ -f "$path" ]] &&
+        [[ "$(cat "$path")" == "$content" ]] &&
+        [[ "$(stat -c "%a %U:%G" "$path")" == "$mode root:root" ]]; then
         return 1 # no change needed
     fi
 
-    printf "%s\n" "$content" >"$config_path"
-    chown root:root "$config_path"
-    chmod 400 "$config_path"
+    tmp="$(mktemp "$path.XXXXXX")" || error_exit "Failed to create a temporary file for $path"
+    printf "%s\n" "$content" >"$tmp"
+    chown root:root "$tmp"
+    chmod "$mode" "$tmp"
+    if [[ "$path" == /etc/sudoers* ]] && ! visudo-rs -c -f "$tmp" >/dev/null; then
+        rm -f "$tmp"
+        error_exit "Generated $path is invalid, leaving the current one in place"
+    fi
+    mv "$tmp" "$path" || error_exit "Failed to write $path"
     return 0 # changed
 }
 
-setup_temporary_doas() {
-    log_info "Setting up temporary doas config"
-    local content="permit nopass :wheel
-permit nopass root as $username"
+# sudo-rs reads /etc/sudoers-rs before /etc/sudoers, so it does not clash with
+# the sudo package if that ever gets installed
+_write_sudoers() {
+    _write_root_file /etc/sudoers-rs 440 'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/bin"
+'"$1"
+}
 
-    if _write_doas_config "$content"; then
-        log_changed "Temporary doas config was set"
+setup_temporary_sudo() {
+    log_info "Setting up temporary sudo config"
+    if _write_sudoers "root ALL=(ALL:ALL) NOPASSWD: ALL
+%wheel ALL=(ALL:ALL) NOPASSWD: ALL"; then
+        log_changed "Temporary sudo config was set"
     else
-        log_ok "doas config is already in desired state"
+        log_ok "sudo config is already in desired state"
     fi
 }
 
-setup_final_doas() {
-    log_info "Setting up final doas config"
-    local content="permit persist :wheel
-permit nopass $username as root cmd mount
-permit nopass $username as root cmd umount
-permit nopass root as $username"
-
-    if _write_doas_config "$content"; then
-        log_changed "Final doas config was set"
+# the last matching rule wins, so the mount/umount rule has to follow the wheel
+# one. timestamp_timeout=5 matches the 5 minutes of doas' persist
+setup_final_sudo() {
+    log_info "Setting up final sudo config"
+    if _write_sudoers "Defaults timestamp_timeout=5
+root ALL=(ALL:ALL) NOPASSWD: ALL
+%wheel ALL=(ALL:ALL) ALL
+$username ALL=(root) NOPASSWD: /usr/bin/mount, /usr/bin/umount"; then
+        log_changed "Final sudo config was set"
     else
-        log_ok "doas config is already in desired state"
+        log_ok "sudo config is already in desired state"
+    fi
+}
+
+# the Arch sudo-rs package ships no PAM config, without one PAM falls back to
+# /etc/pam.d/other, which denies everything. same content as the sudo package's
+ensure_sudo_pam_configured() {
+    log_info "Ensuring PAM is configured for sudo"
+    if _write_root_file /etc/pam.d/sudo 644 '#%PAM-1.0
+auth		include		system-auth
+account		include		system-auth
+session		include		system-auth'; then
+        log_changed "PAM config for sudo was set"
+    else
+        log_ok "PAM config for sudo is already in desired state"
     fi
 }
 
@@ -322,16 +349,39 @@ ensure_needed_dirs_created() {
     fi
 }
 
-ensure_sudo_is_symlinked_to_doas() {
-    log_info "Ensure sudo is symlinked to doas"
-    if [ "$(readlink /usr/bin/sudo)" = /usr/bin/doas ]; then
-        log_ok "sudo is already symlinked to doas"
-    elif [ -e /usr/bin/sudo ] || [ -L /usr/bin/sudo ]; then
-        # e.g. the sudo package, which is still usable alongside doas
-        log_ok "sudo is not symlinked to doas, but /usr/bin/sudo exists, leaving it alone"
+# the Arch sudo-rs package only installs *-rs binaries. a symlink (e.g. the
+# old sudo -> doas one) is replaced, a real file from the sudo package is left alone
+ensure_sudo_rs_is_linked() {
+    log_info "Ensuring sudo, sudoedit and visudo point to sudo-rs"
+    local name target
+    for name in sudo sudoedit visudo; do
+        target="/usr/bin/$name-rs"
+        if [ "$(readlink "/usr/bin/$name")" = "$target" ]; then
+            log_ok "$name already points to $name-rs"
+        elif [ -e "/usr/bin/$name" ] && [ ! -L "/usr/bin/$name" ]; then
+            log_ok "/usr/bin/$name is a real file (sudo package?), leaving it alone"
+        else
+            ln -sfn "$target" "/usr/bin/$name" || error_exit "Failed to symlink $name to $name-rs"
+            log_changed "$name now points to $name-rs"
+        fi
+    done
+}
+
+# for machines provisioned while norisa still used doas
+ensure_doas_removed() {
+    log_info "Ensuring doas is removed"
+    local installed
+    installed="$(pacman -Qq opendoas doasedit-alternative 2>/dev/null)"
+    if [ -n "$installed" ]; then
+        # shellcheck disable=SC2086 # one package per word
+        pacman -Rns --noconfirm $installed || error_exit "Failed to remove doas"
+        log_changed "Removed ${installed//$'\n'/ }"
     else
-        ln -s /usr/bin/doas /usr/bin/sudo || error_exit "Failed to symlink sudo to doas"
-        log_changed "sudo was symlinked to doas"
+        log_ok "doas is not installed"
+    fi
+    if [ -e /etc/doas.conf ]; then
+        rm -f /etc/doas.conf || error_exit "Failed to remove /etc/doas.conf"
+        log_changed "Removed /etc/doas.conf"
     fi
 }
 
@@ -398,11 +448,11 @@ ensure_paru_installed() {
         if [ "$ARCH" = "x86_64" ] && pacman -Si paru >/dev/null 2>&1; then
             pacman -S --noconfirm paru || pkg_install_error_exit
         else
-            setup_temporary_doas
+            setup_temporary_sudo
             log_info "Building paru from source..."
             temp_dir=$(mktemp -d)
             chown "$username:users" "$temp_dir"
-            doas -u "$username" bash -c "cd $temp_dir && git clone https://aur.archlinux.org/paru.git && cd paru && makepkg --noconfirm" ||
+            sudo-rs -u "$username" bash -c "cd $temp_dir && git clone https://aur.archlinux.org/paru.git && cd paru && makepkg --noconfirm" ||
                 error_exit "Failed to build paru"
             pacman -U --noconfirm "$temp_dir"/paru/*.pkg.tar.* || pkg_install_error_exit
         fi
@@ -900,10 +950,10 @@ ensure_dotfiles_are_fetched_and_applied() {
     if [ ! -d /home/"$username"/dox/src/dotfiles ]; then
         echo -e "\e[0;30;34mFetching dotfiles ...\e[0m"
         cd_into /home/"$username"/dox/src
-        setup_temporary_doas
-        doas -u "$username" git clone https://git.noahvogt.com/noah/dotfiles.git || error_exit "Failed to clone dotfiles git repository"
+        setup_temporary_sudo
+        sudo-rs -u "$username" git clone https://git.noahvogt.com/noah/dotfiles.git || error_exit "Failed to clone dotfiles git repository"
         cd_into /home/"$username"/dox/src/dotfiles
-        doas -u "$username" /home/"$username"/dox/src/dotfiles/apply-dotfiles
+        sudo-rs -u "$username" /home/"$username"/dox/src/dotfiles/apply-dotfiles
         log_changed "dotfiles were fetched and applied successfully"
     else
         log_ok "dotfiles were already fetched"
@@ -915,7 +965,7 @@ ensure_norisa_is_fetched() {
     if [ ! -d /home/"$username"/dox/src/norisa ]; then
         echo -e "\e[0;30;34mFetching norisa ...\e[0m"
         cd_into /home/"$username"/dox/src
-        doas -u "$username" git clone https://git.noahvogt.com/noah/norisa.git || error_exit "Failed to clone norisa git repository"
+        sudo-rs -u "$username" git clone https://git.noahvogt.com/noah/norisa.git || error_exit "Failed to clone norisa git repository"
         log_changed "norisa was fetched successfully"
     else
         log_ok "norisa was already fetched"
@@ -942,7 +992,7 @@ ensure_prek_hooks_installed() {
             fi
         done
         if [ "$missing" = true ]; then
-            doas -u "$username" sh -c 'cd "$1" && prek install' sh "$repo" ||
+            sudo-rs -u "$username" sh -c 'cd "$1" && prek install' sh "$repo" ||
                 error_exit "Failed to install prek hooks in $repo"
             log_changed "Installed prek hooks in $repo"
         else
@@ -1028,13 +1078,14 @@ fi
 ensure_pkgs_installed "$BASE_PKGS" "some basic" "pacman"
 
 ensure_user_selected
-# the temporary doas config grants passwordless root to wheel, so restore the
+# the temporary sudo config grants passwordless root to wheel, so restore the
 # final one even if a step exits early, until it is set regularly below
-trap setup_final_doas EXIT
+trap setup_final_sudo EXIT
 ensure_needed_dirs_created
 ensure_user_is_part_of_group video
 ensure_user_is_part_of_group input
-ensure_sudo_is_symlinked_to_doas
+ensure_sudo_pam_configured
+ensure_sudo_rs_is_linked
 
 ensure_pacman_color_enabled
 ensure_multilib_enabled
@@ -1046,7 +1097,7 @@ ensure_makeflags_use_all_threads
 ensure_pkgs_installed "$MAIN_PKGS" "main packages" "pacman"
 ensure_user_is_part_of_group docker
 ensure_php_extensions_enabled
-ensure_pkgs_installed "$AUR_PKGS" "AUR" "doas -u $username paru --mflags --ignorearch"
+ensure_pkgs_installed "$AUR_PKGS" "AUR" "sudo-rs -u $username paru --mflags --ignorearch"
 ensure_user_is_part_of_group wireshark
 ensure_dotfiles_are_fetched_and_applied
 ensure_norisa_is_fetched
@@ -1055,8 +1106,9 @@ ensure_prek_hooks_installed
 ensure_global_zsh_installed
 ensure_history_file_exists
 ensure_login_shell_is_zsh
-setup_final_doas
+setup_final_sudo
 trap - EXIT
+ensure_doas_removed
 ensure_bluetooth_service_enabled
 ensure_docker_socket_enabled
 ensure_networkd_disabled_for_networkmanager
